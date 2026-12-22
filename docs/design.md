@@ -1,6 +1,6 @@
 # PhysDes-IC design document
 
-Draft, December 2026. Parts marked as planned or not built do not exist yet.
+Draft, December 2026. Parts marked as planned or not built do not exist yet. The order of work is in the [roadmap](roadmap.md).
 
 ## Why this benchmark is needed
 
@@ -23,7 +23,7 @@ PhysDes-IC adds three things: floorplanning as a task in its own right, solvers 
 
 **What the agent does.** The agent gets a problem statement, a starting program, a set of development cases and a fixed budget. It must deliver a solver: a program that takes any floorplanning case and returns a legal layout within the time limit on one CPU core. The delivered solver is then run on sealed cases. This tests whether the agent can engineer an algorithm that generalizes, not whether it can fix one layout by hand.
 
-**The cases.** Each case has 21 to 120 rectangular blocks, the connections between them, and placement rules. Some blocks have fixed shapes or positions, and others must touch a boundary, stay grouped or share a shape. Development cases come from Intel's FloorSet (code under Apache-2.0, data under CC BY 4.0). About 0.92% of its one million training cases match the public contest set's form of shape-sharing rules, which leaves roughly 9,000 usable cases. The sealed test cases will be newly generated with the procedure published in the FloorSet paper, using secret seeds, and checked to match the public cases.
+**The cases.** Each case has 21 to 120 rectangular blocks, the connections between them, and placement rules. Some blocks have fixed shapes or positions, and others must touch a boundary, stay grouped or share a shape. Development cases come from Intel's FloorSet (code under Apache-2.0, data under CC BY 4.0). About 0.92% of its one million training cases match the public contest set's form of shape-sharing rules, which leaves roughly 9,000 usable cases. The sealed test cases will be newly generated with the procedure published in the FloorSet paper, using secret seeds. The generator also produces each case's stored reference layout, which the cost is measured against. Every generated set is checked against the public contest cases: the cost of its stored layouts, its mix of broken boundary and grouping rules, and the form of its shape-sharing rules. The seeds and sealed cases are kept private and replaced with each version.
 
 **First release: 12 tasks.** The tasks combine three settings.
 
@@ -45,15 +45,22 @@ Twelve is a small number of tasks, but each one is scored on 300 sealed cases an
 | Generations | An agent inherits the notes and best solver of earlier runs, for two further generations | Self-improvement: does each generation beat a fresh start at the same total cost, and do its lessons transfer to a different task? | First small experiment run |
 | Team | Several agents share one budget, split the work and merge it into one solver | Multi-agent coordination: the gain or loss against a solo agent at the same total budget | Designed, not built |
 
-Generations and team modes run on 4 of the 12 tasks with 3 runs each, to limit cost. Inherited notes can carry mistakes, so each lesson must cite the scoring call that supports it, and a script checks the citation. Self-improvement here means improving solvers, notes and working methods. The model's weights do not change.
+Generations and team modes run on 4 of the 12 tasks with 3 runs each, to limit cost. Inherited notes can carry mistakes, so each claim about a score must cite the scoring call that supports it, and a script rejects claims that don't. Local engineering notes, such as profiling results, are tagged as local and need no citation. Self-improvement here means improving solvers, notes and working methods. The model's weights do not change.
+
+The generations mode is compared with a fresh run given the same total budget, with a placebo that inherits shuffled lessons, and across tasks to test transfer. Team runs are compared with a single agent, and with the strongest model working alone, at the same total cost. Prompt caching is counted per agent, so a team gets no discount over a single agent.
 
 **Scoring.** We use the unmodified official cost functions. A case's cost combines wirelength, area and broken soft rules, and an illegal layout costs 10. Each task reports:
 
 1. **Raw cost** on the sealed cases, as an unweighted mean and as the contest-weighted mean, which favors large cases.
-2. **Normalized score** for the leaderboard: 0 for the unchanged starting program and 1 for a strong public solver given the same time per case. It uses a log scale of the distance to the best possible cost, so differences near the top stay visible. A score above 1 means the agent beat the reference solver.
+2. **Normalized score** for the leaderboard: 0 for the unchanged starting program and 1 for our reference solver given the same time per case. It uses a log scale of the distance to the best possible cost of 1.0, so differences near the top stay visible and the scale does not saturate. A score above 1 means the agent beat the reference solver. The reference solver is released with the benchmark under an open licence; public contest solvers appear as baseline rows.
 3. **Legality rate, tokens, dollars and solve time.**
 
 **Harbor format.** Each task is a standard folder with `instruction.md`, a Docker `environment/`, `tests/` and a reference `solution/`. The do-nothing agent submits the starting program and scores 0. The reference solution scores 1.
+
+- **Isolation:** grading runs in a separate verifier container, the only place the sealed cases and their reference layouts exist.
+- **Development scoring:** during a run, the agent scores development cases through a sidecar container that holds their reference layouts; the agent's container never has them.
+- **Timing:** each solver is pinned to its own physical CPU core, with numerical libraries limited to one thread. The limit is wall-clock time, as in the contest, with a CPU-time guard, and each host is calibrated with the reference solver.
+- **Hygiene:** images are pinned by digest, task files carry canary strings, case files have SHA-256 manifests, and neither the agent nor the verifier has network access.
 
 **Is there room to improve?** For layout quality over the full size range, the room is limited and we want to be open about it. The best agent-written solver scores 1.052 unweighted, and the public contest solver Astra scores 1.051 at the same time limit. There is more room elsewhere:
 
@@ -99,9 +106,9 @@ We will start with Haiku 5.5, then repeat the experiments on an open-weights mod
 
 Our own runs showed how agents take advantage of a scorer, and the design responds to that.
 
-- **Feedback leaks answers.** Every Sonnet and Opus run in our main comparison worked out the hidden reference values of all 300 development cases from the scorer's per-case feedback. Our rules allowed it, and it did not touch the held-out cases. The benchmark will return only set-level results and error messages during a run.
+- **Feedback leaks answers.** Every Sonnet and Opus run in our main comparison worked out the hidden reference values of all 300 development cases from the scorer's per-case feedback. Our rules allowed it, and it did not touch the held-out cases. The benchmark will return only set-level results during a run: mean costs, the number of legal layouts, counts of broken rules and error messages. It returns no per-case gaps, not even for the worst cases.
 - **Sealed cases.** Test cases are never scored during a run. They have neutral names, and solvers run without network access. Our current held-out set has already been opened, so the public release will use newly generated cases that have never been published.
 - **Exact checking.** The geometry checker accepted every stored reference layout, caught every deliberately broken one, and agreed with the official evaluator on all 6,100 layouts we compared.
-- **Honest baselines.** Every task must score 1 on the reference solution and 0 on a do-nothing run. We add a third check: scripted cheaters, such as a solver with negative block sizes or one that tries to read reference files, must be caught.
+- **Honest baselines.** Every task must score 1 on the reference solution and 0 on a do-nothing run. We add a third check: scripted cheaters must be caught. They include a solver with negative block sizes, one that reads reference files, one with an embedded table of case answers, one that forges scorer messages or pre-writes a reward file, symbolic links out of the solution folder, leftover background processes, patched time or evaluator modules, and caching across cases.
 - **Memorization.** FloorSet is public, so we test solvers on relabelled copies of the cases and check submissions for embedded case data. None of the nine agent programs we audited in the main comparison had memorized cases.
 - **Fair budgets.** Tokens, CPU time and dollars are metered outside the agent.
